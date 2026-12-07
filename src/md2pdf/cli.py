@@ -17,6 +17,7 @@ except ModuleNotFoundError as err:
         "`pip install md2pdf[cli]`"
     ) from err
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import (
     Progress,
     SpinnerColumn,
@@ -80,10 +81,11 @@ def _start_threads(
     extras: Optional[list[str]] = None,
     extras_config: Optional[dict] = None,
     template: bool = False,
-):
+) -> bool:
     """Run convertion in threads with progress."""
     started_at = time()
     tasks = []
+    futures = []
     with progress:
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for md_ in md:
@@ -91,7 +93,7 @@ def _start_threads(
                 task = progress.add_task(
                     "convert", md=md_, pdf=pdf_, total=1, start=False
                 )
-                pool.submit(
+                future = pool.submit(
                     _run_with_progress,
                     progress,
                     task,
@@ -103,12 +105,25 @@ def _start_threads(
                     template,
                 )
                 tasks.append(task)
+                futures.append((md_, future))
 
-    console.print(f"🚀 Output files generated in [blue]{(time() - started_at):.3f}s[/]")
+    failed = False
+    for md_, future in futures:
+        if (err := future.exception()) is not None:
+            console.print(
+                f"❌ Failed to convert [blue]{md_}[/blue]: {escape(str(err))}"
+            )
+            failed = True
+    if not failed:
+        console.print(
+            f"🚀 Output files generated in [blue]{(time() - started_at):.3f}s[/]"
+        )
 
     # Clean tasks
     for task in tasks:
         progress.remove_task(task)
+
+    return not failed
 
 
 def _get_progress(console: Console) -> Progress:
@@ -222,11 +237,11 @@ def main(
         console.print(f"🔧 Configuration: [blue]{extras_config}[/blue]")
 
     # Run rendering and exit (if watch is not active)
-    _start_threads(
+    success = _start_threads(
         _get_progress(console), workers, md, pdf, css, extras, extras_config, template
     )
     if not watch:
-        raise typer.Exit()
+        raise typer.Exit(code=0 if success else 1)
 
     # Watch changes in CSS and markdown files
     paths_to_watch = ([css] if css else []) + md

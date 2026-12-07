@@ -8,6 +8,10 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Fixed
+
+- CLI: report conversion errors and exit with a non-zero status code
+
 ## [5.0.0] - 2026-11-20
 
 ### Security

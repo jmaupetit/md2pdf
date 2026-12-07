@@ -151,6 +151,21 @@ def test_generate_pdf_from_multiple_markdown_source_files(cli_runner):
     second_pdf.unlink()
 
 
+def test_exit_when_conversion_fails(cli_runner):
+    """Exit with an error message when a markdown file conversion fails."""
+    with NamedTemporaryFile(suffix=".md", delete=False) as empty_md:
+        empty_md.close()
+
+        result = cli_runner.invoke(cli, ["-i", empty_md.name, "-o", str(OUTPUT_PDF)])
+        assert result.exit_code == 1
+        assert "No markdown content to process" in result.output
+        assert "Output files generated" not in result.output
+        assert not OUTPUT_PDF.exists()
+
+        # Manual cleanup
+        Path(empty_md.name).unlink()
+
+
 def test_generate_pdf_from_markdown_source_file_and_stylesheet(cli_runner):
     """Generate a PDF from a markdown and a CSS file."""
     assert not OUTPUT_PDF.exists()
