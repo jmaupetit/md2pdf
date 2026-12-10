@@ -55,7 +55,7 @@ def md2pdf(
 
     if md:
         logger.debug("Reading markdown content from file %s", md)
-        raw = md.read_text()
+        raw = md.read_text(encoding="utf-8")
 
     if raw is None or not len(raw):
         raise ValidationError(
