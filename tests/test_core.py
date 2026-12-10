@@ -1,5 +1,9 @@
 """md2pdf tests for the core module."""
 
+import os
+import subprocess
+import sys
+
 import pytest
 from jinja2.exceptions import SecurityError
 from pypdf import PdfReader
@@ -16,6 +20,22 @@ def test_generate_pdf_from_markdown_file():
 
     md2pdf(pdf=OUTPUT_PDF, md=INPUT_MD)
     assert OUTPUT_PDF.exists()
+
+
+def test_generate_pdf_from_utf8_markdown_file_with_non_utf8_locale(tmp_path):
+    """Read markdown files as UTF-8 whatever the locale encoding."""
+    md = tmp_path / "input.md"
+    md.write_text("# Café", encoding="utf-8")
+    pdf = tmp_path / "output.pdf"
+
+    env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    code = "import sys; from pathlib import Path; from md2pdf import md2pdf; "
+    code += "md2pdf(Path(sys.argv[1]), md=Path(sys.argv[2]))"
+    args = [sys.executable, "-c", code, pdf, md]
+    subprocess.run(args, env=env, check=True)  # noqa: S603
+
+    reader = PdfReader(pdf)
+    assert reader.pages[0].extract_text() == "Café"
 
 
 def test_generate_pdf_from_raw_markdown():

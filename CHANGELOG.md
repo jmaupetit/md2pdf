@@ -11,6 +11,7 @@ and this project adheres to
 ### Fixed
 
 - CLI: report conversion errors and exit with a non-zero status code
+- Read markdown input files as UTF-8 regardless of the locale encoding
 
 ## [5.0.0] - 2026-11-20
 
