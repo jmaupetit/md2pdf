@@ -60,6 +60,9 @@ Repository = "https://github.com/jmaupetit/md2pdf"
 [project.scripts]
 md2pdf = "md2pdf.__main__:cli.cli"
 
+[project.entry-points."markdown.extensions"]
+figure_captions = "md2pdf.figure_captions:FigureCaptionExtension"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

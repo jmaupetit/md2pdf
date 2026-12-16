@@ -2,9 +2,11 @@
 
 import pytest
 from jinja2.exceptions import SecurityError
+from markdown import markdown
 from pypdf import PdfReader
 
 from md2pdf import md2pdf
+from md2pdf.conf import MARKDOWN_BASE_EXTENSIONS
 from md2pdf.exceptions import ValidationError
 
 from .defaults import INPUT_MD, OUTPUT_PDF
@@ -148,3 +150,53 @@ def test_raises_a_validation_error_when_generated_html_is_empty():
     """Raise a ValidationError when generated HTML is empty."""
     with pytest.raises(ValidationError):
         md2pdf(OUTPUT_PDF)
+
+
+IMG = "![A cat](cat.png)"
+
+
+def test_standalone_image_is_not_captioned_by_default():
+    """Default behavior leaves a standalone image uncaptioned."""
+    html = markdown(IMG, extensions=MARKDOWN_BASE_EXTENSIONS)
+    assert "<figure>" not in html
+    assert "<figcaption>" not in html
+    assert '<p><img alt="A cat" src="cat.png" /></p>' in html
+
+
+def test_standalone_image_is_captioned_with_its_alt_text():
+    """A standalone image becomes a figure captioned with its alt text."""
+    html = markdown(IMG, extensions=MARKDOWN_BASE_EXTENSIONS + ["figure_captions"])
+    assert "<figure>" in html
+    assert '<img alt="A cat" src="cat.png" />' in html
+    assert "<figcaption>A cat</figcaption>" in html
+    assert "<p>" not in html
+
+
+def test_inline_image_stays_inline():
+    """An image inside a sentence is not turned into a figure."""
+    raw = "Look at this ![A cat](cat.png) right here."
+    html = markdown(raw, extensions=MARKDOWN_BASE_EXTENSIONS + ["figure_captions"])
+    assert "<figure>" not in html
+    assert "<figcaption>" not in html
+    assert html.startswith("<p>Look at this <img")
+
+
+def test_generate_pdf_with_figure_captions_extra():
+    """Generate a PDF with captioned standalone images using extras."""
+    assert not OUTPUT_PDF.exists()
+
+    md2pdf(
+        OUTPUT_PDF,
+        raw="# Title\n\n![A lovely caption](missing.png)\n",
+        extras=["figure_captions"],
+    )
+    assert OUTPUT_PDF.exists()
+
+    reader = PdfReader(OUTPUT_PDF)
+    assert "A lovely caption" in reader.pages[0].extract_text()
+
+
+def test_figure_captions_extension_is_importable_by_module_path():
+    """The extension can also be enabled using its module path."""
+    html = markdown(IMG, extensions=["md2pdf.figure_captions"])
+    assert "<figcaption>A cat</figcaption>" in html

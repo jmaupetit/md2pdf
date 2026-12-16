@@ -85,6 +85,16 @@ $ md2pdf \
 
 > Code blocks should be properly rendered when this extension is active.
 
+md2pdf also ships a `figure_captions` extension: a paragraph containing only
+an image is rendered as a `<figure>` captioned (`<figcaption>`) with the
+image alt text. Images inline in a sentence are left untouched.
+
+```bash
+$ md2pdf --extras figure_captions --css examples/custom-styles.css -i README.md
+```
+
+The caption can be styled from your CSS file (`figure`, `figcaption`).
+
 ### As a library
 
 If you have added `md2pdf` as a dependency for your python project, you can use
