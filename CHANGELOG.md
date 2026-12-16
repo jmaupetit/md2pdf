@@ -13,6 +13,7 @@ and this project adheres to
 - Markdown: add a built-in `figure_captions` extension (enable it with
   `--extras figure_captions`) that renders standalone images as a `<figure>`
   captioned with their alt text
+
 ### Fixed
 
 - CLI: report conversion errors and exit with a non-zero status code
