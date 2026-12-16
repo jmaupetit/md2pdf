@@ -7,10 +7,11 @@ from datetime import datetime
 from importlib.metadata import version as metadata_version
 from pathlib import Path
 from time import time
-from typing import Annotated, List, Optional
+from typing import Annotated, Any, List, Optional
 
 try:
     import typer
+    from typer.core import TyperCommand
 except ModuleNotFoundError as err:
     raise RuntimeError(
         "Missing dependency: to use the CLI, you should install the `cli` extra first: "
@@ -36,6 +37,88 @@ logger = logging.getLogger(__name__)
 cli = typer.Typer(name="md2pdf", no_args_is_help=True, pretty_exceptions_short=True)
 console = Console()
 
+# Raw command line arguments (in order) are stored in the click context meta
+RAW_ARGS_META_KEY = "md2pdf.raw_args"
+
+# Short options consuming a value (the others are flags: -t, -w, -V)
+SHORT_VALUE_OPTIONS = {"i", "o", "c", "e", "C", "W"}
+LONG_VALUE_OPTIONS = {
+    "--input",
+    "--input-images",
+    "--output",
+    "--css",
+    "--extras",
+    "--config",
+    "--workers",
+}
+
+
+class OrderedArgsCommand(TyperCommand):
+    """A command that keeps the raw argument order for position-aware options."""
+
+    def parse_args(self, ctx: Any, args: list[str]) -> list[str]:
+        """Store the raw arguments in the context before they get parsed."""
+        ctx.meta[RAW_ARGS_META_KEY] = list(args)
+        return super().parse_args(ctx, args)
+
+
+def _iter_valued_options(args: list[str]):
+    """Yield (option name, value) for each option taking a value, in order.
+
+    Short options are yielded as "-i"-like names, long ones as "--input"-like names.
+    """
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if arg == "--":
+            return
+        if arg.startswith("--"):
+            name, sep, value = arg.partition("=")
+            if name not in LONG_VALUE_OPTIONS:
+                continue
+            if not sep:
+                if i >= len(args):
+                    return
+                value, i = args[i], i + 1
+            yield name, value
+        elif arg.startswith("-") and len(arg) > 1:
+            # Short options, possibly clustered (-wi a.md) or attached (-ia.md)
+            for pos, char in enumerate(arg[1:], start=1):
+                if char not in SHORT_VALUE_OPTIONS:
+                    continue
+                value = arg[pos + 1 :]
+                if not value:
+                    if i >= len(args):
+                        return
+                    value, i = args[i], i + 1
+                yield f"-{char}", value
+                break
+
+
+def pair_input_images(args: list[str]) -> list[Optional[Path]]:
+    """Pair each --input with its --input-images folder, following argument order.
+
+    Return one item per --input (in order): the folder given by --input-images, or
+    None when the input has none of its own (the working directory is then used).
+
+    The pairing is lenient:
+    - an --input-images set before any --input applies to the next --input;
+    - when an --input gets multiple --input-images, the last one wins.
+    """
+    pairs: list[Optional[Path]] = []
+    pending: Optional[Path] = None
+    for name, value in _iter_valued_options(args):
+        if name in ("--input", "-i"):
+            pairs.append(pending)
+            pending = None
+        elif name == "--input-images":
+            if pairs:
+                pairs[-1] = Path(value)
+            else:
+                pending = Path(value)
+    return pairs
+
 
 def parse_config(config: str) -> dict:
     """Parse configuration input as a JSON string."""
@@ -57,6 +140,7 @@ def _run_with_progress(
     extras: Optional[list[str]] = None,
     extras_config: Optional[dict] = None,
     template: bool = False,
+    images: Optional[Path] = None,
 ):
     """A wrapper for md2pdf thread execution with task progress update."""
     progress.start_task(task)
@@ -64,7 +148,7 @@ def _run_with_progress(
         pdf,
         md=md_,
         css=css,
-        base_url=Path.cwd(),
+        base_url=Path(images).resolve() if images is not None else Path.cwd(),
         extras=extras if extras else None,
         extras_config=extras_config,
         render_template=template,
@@ -81,6 +165,7 @@ def _start_threads(
     extras: Optional[list[str]] = None,
     extras_config: Optional[dict] = None,
     template: bool = False,
+    input_images: Optional[List[Optional[Path]]] = None,
 ) -> bool:
     """Run convertion in threads with progress."""
     started_at = time()
@@ -88,7 +173,8 @@ def _start_threads(
     futures = []
     with progress:
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            for md_ in md:
+            for idx, md_ in enumerate(md):
+                images = input_images[idx] if input_images else None
                 pdf_ = md_.with_suffix(".pdf") if pdf is None else pdf
                 task = progress.add_task(
                     "convert", md=md_, pdf=pdf_, total=1, start=False
@@ -103,6 +189,7 @@ def _start_threads(
                     extras,
                     extras_config,
                     template,
+                    images,
                 )
                 tasks.append(task)
                 futures.append((md_, future))
@@ -144,8 +231,9 @@ def watcher_callback():
     """Dummy watcher callback used for testing."""
 
 
-@cli.command(no_args_is_help=True)
+@cli.command(cls=OrderedArgsCommand, no_args_is_help=True)
 def main(
+    ctx: typer.Context,
     md: Annotated[
         Optional[list[Path]],
         typer.Option(
@@ -153,6 +241,17 @@ def main(
             "-i",
             help="Markdown source file path (can be used multiple times).",
             exists=True,
+        ),
+    ] = None,
+    input_images: Annotated[
+        Optional[list[Path]],
+        typer.Option(
+            "--input-images",
+            help="Folder used to resolve relative images of the preceding --input "
+            "(can be used multiple times, once per --input). "
+            "Default: the current working directory.",
+            exists=True,
+            file_okay=False,
         ),
     ] = None,
     pdf: Annotated[
@@ -236,9 +335,23 @@ def main(
         extras_config = parse_config(config)
         console.print(f"🔧 Configuration: [blue]{extras_config}[/blue]")
 
+    # Pair each input with its own images folder (argument order matters)
+    images: Optional[list[Optional[Path]]] = None
+    if input_images:
+        images = pair_input_images(ctx.meta.get(RAW_ARGS_META_KEY, []))
+        images = (images + [None] * len(md))[: len(md)]
+
     # Run rendering and exit (if watch is not active)
     success = _start_threads(
-        _get_progress(console), workers, md, pdf, css, extras, extras_config, template
+        _get_progress(console),
+        workers,
+        md,
+        pdf,
+        css,
+        extras,
+        extras_config,
+        template,
+        images,
     )
     if not watch:
         raise typer.Exit(code=0 if success else 1)
@@ -256,9 +369,13 @@ def main(
         changed_files = {Path(change[1]) for change in changes}
         console.rule(str(datetime.now()), align="right")
         console.print(f"⚡️ Detected changes in: {list(map(str, changed_files))}")
-        changed_md = list(changed_files & set(md))
-        if css in changed_files:
-            changed_md = md
+        changed_idx = [
+            idx
+            for idx, md_ in enumerate(md)
+            if css in changed_files or md_ in changed_files
+        ]
+        changed_md = [md[idx] for idx in changed_idx]
+        changed_images = [images[idx] for idx in changed_idx] if images else None
 
         _start_threads(
             _get_progress(console),
@@ -269,6 +386,7 @@ def main(
             extras,
             extras_config,
             template,
+            changed_images,
         )
 
         watcher_callback()

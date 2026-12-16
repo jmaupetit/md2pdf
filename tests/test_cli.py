@@ -1,6 +1,8 @@
 """md2pdf tests for the CLI."""
 
 import json
+import struct
+import zlib
 from importlib import metadata
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -11,7 +13,7 @@ from unittest import mock
 import pytest
 from pypdf import PdfReader
 
-from md2pdf.cli import cli, parse_config
+from md2pdf.cli import cli, pair_input_images, parse_config
 from md2pdf.exceptions import ValidationError
 
 from .defaults import DEFAULT_OUTPUT_PDF, INPUT_CSS, INPUT_MD, OUTPUT_PDF
@@ -363,3 +365,147 @@ def test_generate_pdf_with_watch_and_css(cli_runner):
     assert output_pdf_last_modification != DEFAULT_OUTPUT_PDF.stat().st_mtime
     assert second_pdf_last_modification != second_pdf.stat().st_mtime
     second_pdf.unlink()
+
+
+@pytest.mark.parametrize(
+    "args,expected",
+    (
+        # no --input-images at all
+        (["-i", "a.md", "-i", "b.md"], [None, None]),
+        # one folder per input, following argument order
+        (
+            [
+                "--input",
+                "a.md",
+                "--input-images",
+                "fa",
+                "-i",
+                "b.md",
+                "--input-images",
+                "fb",
+            ],
+            [Path("fa"), Path("fb")],
+        ),
+        # inline values and attached short values
+        (
+            ["--input=a.md", "--input-images=fa", "-ib.md", "--input-images=fb"],
+            [Path("fa"), Path("fb")],
+        ),
+        # --input-images before any --input applies to the next --input
+        (
+            ["--input-images", "fa", "-i", "a.md", "-i", "b.md"],
+            [Path("fa"), None],
+        ),
+        # the last --input-images of an --input wins
+        (
+            ["-i", "a.md", "--input-images", "f1", "--input-images", "f2"],
+            [Path("f2")],
+        ),
+        (
+            ["--input-images", "f1", "--input-images", "f2", "-i", "a.md"],
+            [Path("f2")],
+        ),
+        # an input without its own folder keeps the default
+        (
+            ["-i", "a.md", "-i", "b.md", "--input-images", "fb", "-i", "c.md"],
+            [None, Path("fb"), None],
+        ),
+        # other options (and their values) are ignored
+        (
+            ["-c", "-i", "-e", "x", "-i", "a.md", "-w", "--input-images", "fa"],
+            [Path("fa")],
+        ),
+        # clustered short flags
+        (["-wi", "a.md", "--input-images", "fa"], [Path("fa")]),
+    ),
+)
+def test_pair_input_images(args, expected):
+    """Pair each input with its images folder, following argument order."""
+    assert pair_input_images(args) == expected
+
+
+def test_input_images_pairing_is_passed_to_conversion(cli_runner, tmp_path):
+    """Each input is converted with the base url of its own images folder."""
+    a_md, b_md, c_md = (tmp_path / f"{name}.md" for name in "abc")
+    for md in (a_md, b_md, c_md):
+        md.write_text("# title")
+    a_dir, b_dir = tmp_path / "a-figures", tmp_path / "b-figures"
+    a_dir.mkdir()
+    b_dir.mkdir()
+
+    with mock.patch("md2pdf.cli.md2pdf") as converter:
+        result = cli_runner.invoke(
+            cli,
+            [
+                *("--input-images", str(b_dir)),  # ignored: overridden below
+                *("--input", str(a_md), "--input-images", str(a_dir)),
+                *("--input", str(b_md), "--input-images", str(b_dir)),
+                *("--input", str(c_md)),
+            ],
+        )
+    assert result.exit_code == 0
+    base_urls = {
+        call.kwargs["md"].name: call.kwargs["base_url"]
+        for call in converter.call_args_list
+    }
+    assert base_urls == {
+        "a.md": a_dir.resolve(),
+        "b.md": b_dir.resolve(),
+        "c.md": Path.cwd(),
+    }
+
+
+def test_input_images_must_be_an_existing_folder(cli_runner):
+    """Exit with an error message when the images folder does not exist."""
+    result = cli_runner.invoke(
+        cli, ["-i", str(INPUT_MD), "--input-images", "does-not-exist"]
+    )
+    assert result.exit_code == 2
+    assert "Invalid value for '--input-images'" in result.output
+
+
+def _write_png(path: Path):
+    """Write a minimal 1x1 PNG image."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    header = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    pixels = zlib.compress(b"\x00\xff\x00\x00")
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", pixels)
+        + chunk(b"IEND", b"")
+    )
+
+
+def test_relative_images_are_resolved_from_the_input_images_folder(
+    cli_runner, tmp_path, monkeypatch
+):
+    """Relative images resolve from --input-images, even outside the md folder."""
+    docs = tmp_path / "docs"
+    figures = tmp_path / "figures"
+    elsewhere = tmp_path / "elsewhere"
+    for folder in (docs, figures, elsewhere):
+        folder.mkdir()
+    _write_png(figures / "fig.png")
+    md = docs / "paper.md"
+    md.write_text("# Paper\n\n![caption](fig.png)\n")
+    monkeypatch.chdir(elsewhere)
+
+    # Default: relative images resolve from the working directory (image is dropped)
+    default_pdf = tmp_path / "default.pdf"
+    result = cli_runner.invoke(cli, ["-i", str(md), "-o", str(default_pdf)])
+    assert result.exit_code == 0
+    assert len(PdfReader(default_pdf).pages[0].images) == 0
+
+    # With --input-images: relative images resolve from the chosen folder
+    images_pdf = tmp_path / "images.pdf"
+    result = cli_runner.invoke(
+        cli,
+        ["-i", str(md), "--input-images", str(figures), "-o", str(images_pdf)],
+    )
+    assert result.exit_code == 0
+    assert len(PdfReader(images_pdf).pages[0].images) == 1

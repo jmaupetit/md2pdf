@@ -30,6 +30,12 @@ will find installation instructions in the project documentation:
 ╭─ Options ────────────────────────────────────────────────────────────────────╮
 │ --input               -i      <list[Path]>  Markdown source file path (can   │
 │                                             be used multiple times).         │
+│ --input-images                <list[Path]>  Folder used to resolve relative  │
+│                                             images of the preceding          │
+│                                             --input (can be used multiple    │
+│                                             times, once per --input).        │
+│                                             Default: the current working     │
+│                                             directory.                       │
 │ --output              -o      <path>        PDF output file path (when a     │
 │                                             single md input is used).        │
 │ --css                 -c      <path>        Input CSS file.                  │
@@ -64,6 +70,19 @@ $ md2pdf -i README.md
 ```
 
 A `README.pdf` should have been generated.
+
+By default, relative images are resolved from the current working directory.
+Use `--input-images` to name the folder used to resolve the relative images of
+the preceding `--input`, so each input can have its own folder:
+
+```bash
+$ md2pdf --input a.md --input-images a-figures --input b.md --input-images b-figures
+```
+
+The pairing follows the argument order, and is lenient: an `--input-images`
+placed before any `--input` applies to the next `--input`, the last
+`--input-images` wins when an `--input` gets several, and an `--input` without
+its own folder keeps resolving relative images from the working directory.
 
 Optionally, you may load an external style sheet:
 

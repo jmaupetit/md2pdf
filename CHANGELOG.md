@@ -8,6 +8,12 @@ and this project adheres to
 
 ## [Unreleased]
 
+### Added
+
+- CLI: add an opt-in `--input-images DIR` option that sets the folder used to
+  resolve relative images of the preceding `--input` (default: the current
+  working directory)
+
 ### Fixed
 
 - CLI: report conversion errors and exit with a non-zero status code
