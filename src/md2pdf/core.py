@@ -69,7 +69,7 @@ def md2pdf(
         # Get context and the template
         ftmt_context, raw = frontmatter.parse(raw)
         logger.debug("Frontmatter context %s", context)
-        context.update(ftmt_context)
+        context = {**context, **ftmt_context}
 
     # Render the template
     if render_template:
